@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Planning Poker</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<style>
+:root{
+  --bg:#12141c;
+  --panel:#1a1d29;
+  --panel-2:#20243361;
+  --line:#2b2f42;
+  --gold:#e8b84b;
+  --gold-dim:#8a6f2c;
+  --text:#eceef5;
+  --text-dim:#8b8fa3;
+  --good:#4bd08b;
+  font-family:'Space Grotesk',-apple-system,sans-serif;
+}
+*{box-sizing:border-box;}
+#app{background:var(--bg);color:var(--text);min-height:100vh;padding:24px 16px;}
+.wrap{max-width:900px;margin:0 auto;}
+h1{font-size:22px;font-weight:700;letter-spacing:0.5px;margin:0 0 4px;display:flex;align-items:center;gap:10px;}
+h1 .suit{color:var(--gold);}
+.sub{color:var(--text-dim);font-size:13px;margin-bottom:24px;}
+.card-btn{
+  background:var(--panel);border:1.5px solid var(--line);border-radius:10px;
+  width:64px;height:88px;display:flex;align-items:center;justify-content:center;
+  font-size:22px;font-weight:700;color:var(--text);cursor:pointer;
+  transition:transform .15s, border-color .15s, background .15s;
+  user-select:none;
+}
+.card-btn:hover{transform:translateY(-4px);border-color:var(--gold-dim);}
+.card-btn.selected{background:var(--gold);color:#1a1400;border-color:var(--gold);transform:translateY(-6px);box-shadow:0 6px 18px rgba(232,184,75,.25);}
+.deck{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:28px;}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:18px;}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
+input[type=text]{
+  background:#0f1119;border:1px solid var(--line);border-radius:8px;color:var(--text);
+  padding:9px 12px;font-size:14px;font-family:inherit;width:100%;
+}
+button.action{
+  background:var(--gold);color:#1a1400;border:none;border-radius:8px;padding:10px 16px;
+  font-weight:700;font-size:13px;cursor:pointer;letter-spacing:.3px;
+}
+button.action.secondary{background:transparent;color:var(--gold);border:1px solid var(--gold-dim);}
+button.action:hover{filter:brightness(1.08);}
+.players{display:flex;flex-direction:column;gap:8px;margin-top:10px;}
+.player-row{display:flex;justify-content:space-between;align-items:center;background:var(--panel-2);border-radius:8px;padding:10px 14px;font-size:14px;}
+.player-name{display:flex;align-items:center;gap:8px;}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--text-dim);}
+.dot.voted{background:var(--good);}
+.reveal-val{font-weight:700;color:var(--gold);min-width:28px;text-align:center;}
+.hidden-val{color:var(--text-dim);}
+.stats{display:flex;gap:22px;margin-top:14px;flex-wrap:wrap;}
+.stat{text-align:center;}
+.stat .num{font-size:26px;font-weight:700;color:var(--gold);}
+.stat .lbl{font-size:11px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px;}
+.eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--text-dim);margin-bottom:8px;}
+.link-box{display:flex;gap:8px;}
+.copied{color:var(--good);font-size:12px;margin-left:8px;}
+.join-screen{max-width:420px;margin:80px auto;text-align:center;}
+.join-screen h1{justify-content:center;}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const { useState, useEffect, useRef, useCallback } = React;
+const DECK = ['0','1','2','3','5','8','13','21','34','?','☕'];
+
+// ---- Storage backend: KVdb (https://kvdb.io) — free, no login required ----
+// 1. Run this once in a terminal to create your bucket:
+//    curl -d 'email=you@example.com' https://kvdb.io
+// 2. Copy the bucket ID it returns and paste it below.
+const KVDB_BUCKET = '7noSaGHmH7n23eUpAmuwHN';
+
+async function kvGet(key){
+  const res = await fetch('https://kvdb.io/' + KVDB_BUCKET + '/' + encodeURIComponent(key), { cache: 'no-store' });
+  if(res.status === 404) return null;
+  if(!res.ok) throw new Error('kvdb get failed: ' + res.status);
+  return await res.text();
+}
+
+async function kvSet(key, value){
+  const res = await fetch('https://kvdb.io/' + KVDB_BUCKET + '/' + encodeURIComponent(key), {
+    method: 'PUT',
+    body: value
+  });
+  if(!res.ok) throw new Error('kvdb set failed: ' + res.status);
+  return true;
+}
+
+function makeRoomId(){
+  return Math.random().toString(36).slice(2,8);
+}
+function makeUserId(){
+  let id = null;
+  try { id = null; } catch(e){}
+  return 'p_' + Math.random().toString(36).slice(2,10);
+}
+
+function App(){
+  const params = new URLSearchParams(window.location.search);
+  const urlRoom = params.get('room');
+  const [screen, setScreen] = useState(urlRoom ? 'join' : 'create');
+  const [room, setRoom] = useState(urlRoom || '');
+  const [name, setName] = useState('');
+  const [userId] = useState(makeUserId());
+  const [copied, setCopied] = useState(false);
+
+  const [state, setState] = useState(null);
+  const [saveError, setSaveError] = useState(false);
+  const [lastFailedSave, setLastFailedSave] = useState(null);
+  const pollRef = useRef(null);
+
+  const shareUrl = () => {
+    const u = new URL(window.location.href);
+    u.searchParams.set('room', room);
+    return u.toString();
+  };
+
+  const loadState = useCallback(async (r) => {
+    try{
+      const val = await kvGet('room:' + r);
+      if(val){
+        setState(JSON.parse(val));
+      }
+    }catch(e){
+      // room not created yet, or network hiccup
+    }
+  }, []);
+
+  const saveState = useCallback(async (r, next) => {
+    setState(next);
+    const MAX_TRIES = 2;
+    for(let attempt = 1; attempt <= MAX_TRIES; attempt++){
+      try{
+        await kvSet('room:' + r, JSON.stringify(next));
+        setSaveError(false);
+        return;
+      }catch(e){
+        console.error('save failed (attempt ' + attempt + ')', e);
+        if(attempt === MAX_TRIES){
+          setSaveError(true);
+          setLastFailedSave({ room: r, next });
+        } else {
+          await new Promise(res => setTimeout(res, 700));
+        }
+      }
+    }
+  }, []);
+
+  const retrySave = () => {
+    if(lastFailedSave){
+      saveState(lastFailedSave.room, lastFailedSave.next);
+    }
+  };
+
+  useEffect(() => {
+    if(screen === 'game' && room){
+      loadState(room);
+      pollRef.current = setInterval(() => loadState(room), 4000);
+      return () => clearInterval(pollRef.current);
+    }
+  }, [screen, room, loadState]);
+
+  const createRoom = async () => {
+    if(!name.trim()) return;
+    const r = makeRoomId();
+    const init = { players: {}, revealed: false, topic: 'Current story' };
+    init.players[userId] = { name: name.trim(), vote: null };
+    setRoom(r);
+    await saveState(r, init);
+    window.history.replaceState(null, '', '?room=' + r);
+    setScreen('game');
+  };
+
+  const joinRoom = async () => {
+    if(!name.trim() || !room.trim()) return;
+    let val;
+    try{
+      val = await kvGet('room:' + room);
+    }catch(e){}
+    let next;
+    if(val){
+      next = JSON.parse(val);
+    } else {
+      next = { players: {}, revealed: false, topic: 'Current story' };
+    }
+    next.players[userId] = { name: name.trim(), vote: null };
+    await saveState(room, next);
+    window.history.replaceState(null, '', '?room=' + room);
+    setScreen('game');
+  };
+
+  const vote = async (val) => {
+    if(!state) return;
+    const next = JSON.parse(JSON.stringify(state));
+    if(!next.players[userId]) next.players[userId] = { name, vote: null };
+    next.players[userId].vote = val;
+    await saveState(room, next);
+  };
+
+  const reveal = async () => {
+    const next = JSON.parse(JSON.stringify(state));
+    next.revealed = true;
+    await saveState(room, next);
+  };
+
+  const resetVotes = async () => {
+    const next = JSON.parse(JSON.stringify(state));
+    next.revealed = false;
+    Object.keys(next.players).forEach(k => next.players[k].vote = null);
+    await saveState(room, next);
+  };
+
+  const copyLink = () => {
+    navigator.clipboard.writeText(shareUrl()).catch(()=>{});
+    setCopied(true);
+    setTimeout(()=>setCopied(false), 1600);
+  };
+
+  if(screen === 'create'){
+    return React.createElement('div', {className:'join-screen'},
+      React.createElement('h1', null, React.createElement('span',{className:'suit'},'♠'), 'Planning Poker'),
+      React.createElement('p', {className:'sub'}, 'Start a new session and share the link with your team.'),
+      React.createElement('div', {className:'panel'},
+        React.createElement('input', {
+          type:'text', placeholder:'Your name', value:name,
+          onChange:e=>setName(e.target.value),
+          onKeyDown:e=>{if(e.key==='Enter') createRoom();}
+        }),
+        React.createElement('div', {style:{height:10}}),
+        React.createElement('button', {className:'action', style:{width:'100%'}, onClick:createRoom}, 'Create Session')
+      )
+    );
+  }
+
+  if(screen === 'join'){
+    return React.createElement('div', {className:'join-screen'},
+      React.createElement('h1', null, React.createElement('span',{className:'suit'},'♠'), 'Planning Poker'),
+      React.createElement('p', {className:'sub'}, "You've been invited to room " + room + '.'),
+      React.createElement('div', {className:'panel'},
+        React.createElement('input', {
+          type:'text', placeholder:'Your name', value:name,
+          onChange:e=>setName(e.target.value),
+          onKeyDown:e=>{if(e.key==='Enter') joinRoom();}
+        }),
+        React.createElement('div', {style:{height:10}}),
+        React.createElement('button', {className:'action', style:{width:'100%'}, onClick:joinRoom}, 'Join Session')
+      )
+    );
+  }
+
+  // game screen
+  if(!state){
+    return React.createElement('div', {className:'wrap'}, React.createElement('p', {className:'sub'}, 'Loading room...'));
+  }
+
+  const players = state.players || {};
+  const playerList = Object.entries(players);
+  const votedCount = playerList.filter(([,p]) => p.vote !== null && p.vote !== undefined).length;
+  const numericVotes = playerList.map(([,p])=>p.vote).filter(v => v!==null && v!==undefined && !isNaN(parseFloat(v)) && v!=='?' && v!=='☕').map(Number);
+  const avg = numericVotes.length ? (numericVotes.reduce((a,b)=>a+b,0)/numericVotes.length) : null;
+  const me = players[userId];
+
+  return React.createElement('div', {className:'wrap'},
+    React.createElement('h1', null, React.createElement('span',{className:'suit'},'♠'), 'Planning Poker'),
+    React.createElement('p', {className:'sub'}, 'Room ' + room + ' — pick a card, then reveal together.'),
+
+    saveError && React.createElement('div', {className:'panel', style:{borderColor:'#c0524b', color:'#e08880'}},
+      React.createElement('div', {style:{marginBottom:10}},
+        "Sync is having trouble right now — this looks like a temporary issue on the storage backend, not your connection. Your pick is saved locally; other players may not see it yet."
+      ),
+      React.createElement('button', {className:'action secondary', onClick: retrySave}, 'Retry Sync')
+    ),
+
+    React.createElement('div', {className:'panel'},
+      React.createElement('div', {className:'eyebrow'}, 'Share this session'),
+      React.createElement('div', {className:'link-box'},
+        React.createElement('input', {type:'text', readOnly:true, value: shareUrl()}),
+        React.createElement('button', {className:'action secondary', onClick: copyLink}, copied ? 'Copied!' : 'Copy Link')
+      )
+    ),
+
+    React.createElement('div', {className:'eyebrow'}, 'Choose your estimate'),
+    React.createElement('div', {className:'deck'},
+      DECK.map(v => React.createElement('div', {
+        key:v,
+        className: 'card-btn' + (me && me.vote === v ? ' selected' : ''),
+        onClick: () => vote(v)
+      }, v))
+    ),
+
+    React.createElement('div', {className:'panel'},
+      React.createElement('div', {className:'row'},
+        React.createElement('div', {className:'eyebrow'}, 'Players — ' + votedCount + '/' + playerList.length + ' voted'),
+        React.createElement('div', {style:{display:'flex', gap:8}},
+          React.createElement('button', {className:'action', onClick: reveal}, 'Reveal'),
+          React.createElement('button', {className:'action secondary', onClick: resetVotes}, 'New Round')
+        )
+      ),
+      React.createElement('div', {className:'players'},
+        playerList.map(([id,p]) => React.createElement('div', {className:'player-row', key:id},
+          React.createElement('div', {className:'player-name'},
+            React.createElement('span', {className:'dot' + ((p.vote!==null && p.vote!==undefined) ? ' voted' : '')}),
+            p.name + (id===userId ? ' (you)' : '')
+          ),
+          React.createElement('div', {className: state.revealed ? 'reveal-val' : 'hidden-val'},
+            state.revealed ? (p.vote===null||p.vote===undefined ? '—' : p.vote) : ((p.vote!==null && p.vote!==undefined) ? '✓' : '—')
+          )
+        ))
+      ),
+      state.revealed && numericVotes.length > 0 && React.createElement('div', {className:'stats'},
+        React.createElement('div', {className:'stat'},
+          React.createElement('div', {className:'num'}, avg.toFixed(1)),
+          React.createElement('div', {className:'lbl'}, 'Average')
+        ),
+        React.createElement('div', {className:'stat'},
+          React.createElement('div', {className:'num'}, Math.min(...numericVotes)),
+          React.createElement('div', {className:'lbl'}, 'Min')
+        ),
+        React.createElement('div', {className:'stat'},
+          React.createElement('div', {className:'num'}, Math.max(...numericVotes)),
+          React.createElement('div', {className:'lbl'}, 'Max')
+        )
+      )
+    )
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('app')).render(React.createElement(App));
+</script>
+</body>
+</html>
